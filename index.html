@@ -67,18 +67,30 @@ button:active{transform:translateY(1px);filter:brightness(.96)}.secondary{backgr
 <div id="reader"></div>
 <div id="syncBadge">Sync status: Ready</div>
 <div id="message">Camera start ho raha hai...<div class="small">Camera aur Location permission Allow karein.</div></div>
-<div id="adminPanel"><label for="adminPin">Admin PIN (4 digits)</label><input id="adminPin" type="password" inputmode="numeric" maxlength="4" autocomplete="off" placeholder="••••"><div class="small">Sirf authorized Admin ka PIN. PIN screen par hidden rahega.</div><div id="adminActions"><button class="secondary" type="button" onclick="cancelAdminAuth()">Cancel</button><button type="button" onclick="submitAdminPin()">Verify Admin</button></div></div>
+<div id="adminPanel"><label for="adminPin">Admin PIN (6 digits)</label><input id="adminPin" type="password" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="••••••"><div class="small">Sirf authorized Admin ka PIN. PIN screen par hidden rahega.</div><div id="adminActions"><button class="secondary" type="button" onclick="cancelAdminAuth()">Cancel</button><button type="button" onclick="submitAdminPin()">Verify Admin</button></div></div>
 <div id="registerPanel"><label for="employeeId">Admin: Employee ID / Employee Number</label>
 <input id="employeeId" type="text" autocomplete="off" placeholder="Example: EMP001">
 <div class="small">OK karne par is mobile ki Device ID is Employee ke saath register / reassign hogi.</div>
 <div id="registerActions"><button class="secondary" type="button" onclick="cancelRegistration()">Cancel</button><button type="button" onclick="submitRegistration()">OK – Register Mobile</button></div></div>
 <div><button id="restartButton" type="button" onclick="restartCamera()">Restart Camera</button>
-<button class="secondary" type="button" onclick="armChangeRegistration()">Register / Change Mobile</button></div>
+<button class="secondary" type="button" onclick="armChangeRegistration()">Register / Change Mobile</button>
+<button class="secondary" type="button" onclick="openAdminDashboard()">Admin Control</button></div>
+<section id="adminDashboard" style="display:none;max-width:760px;margin:16px auto;background:#fff;padding:18px;border:1px solid #d6e7f5;border-radius:18px;text-align:left">
+<h2>Blue Packaging – Admin Control</h2><p class="small">Authorized Admin only. Review decisions and manual punches are recorded in ADMIN_AUDIT.</p>
+<div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" onclick="loadAdminReview()">Refresh Punch Review</button><button class="secondary" type="button" onclick="closeAdminDashboard()">Close Admin</button></div>
+<div id="reviewList" style="margin-top:14px">Review list not loaded.</div><hr>
+<h3>Manual Attendance Entry</h3>
+<label>Employee</label><select id="manualEmployee" style="width:100%;padding:12px"></select>
+<label style="margin-top:8px">Punch Type</label><select id="manualAction" style="width:100%;padding:12px"><option>IN</option><option>OUT</option></select>
+<label style="margin-top:8px">Date &amp; Time</label><input id="manualDateTime" type="datetime-local" style="width:100%;padding:12px">
+<label style="margin-top:8px">Reason (mandatory)</label><input id="manualReason" type="text" style="width:100%;padding:12px" placeholder="Reason for manual attendance">
+<button type="button" onclick="saveManualEntry()" style="margin-top:12px">Save Manual Entry</button><div id="adminMessage" class="small"></div>
+</section>
 <div class="small footer-note">Pehla IN se duty start. Beech mein IN/OUT se break record hoga. Duty khatam karte waqt FINAL OUT select karein. Break time working hours se ghatega. Mobile change ke liye Admin PIN zaroori hai.</div>
 </main>
 <script>
 "use strict";
-const APPS_SCRIPT_URL="https://script.google.com/macros/s/AKfycbyIYKRTDXlg7A7i8fHorGqV0XwW7WwATgRIv2CgYBTTXT8Rg7o0qkcggfCeytSVptXl-w/exec";
+const APPS_SCRIPT_URL="PASTE_TEST_APPS_SCRIPT_WEB_APP_URL_HERE";
 const MASTER_QR_TEXT="MASTER_REGISTER", DEVICE_STORAGE_KEY="QR_DEVICE_ID", DEVICE_VERIFIED_KEY="QR_DEVICE_VERIFIED";
 const PUNCH_DB_NAME="BP_Attendance_Queue_TEST_V2", PUNCH_STORE="punches"; // TEST V2: isolates old pending punches
 let scanner=null,scannerRunning=false,busy=false,callbackCounter=0,forceRegistration=false,pendingDeviceId="",adminToken="",syncBusy=false,syncAgain=false;
@@ -123,11 +135,18 @@ async function syncQueue(){
   syncAgain=false;
   try{
     const state=await showQueueStatus();
-    const items=state.items.filter(item=>item.status!=="REJECTED");
+    const items=state.items.filter(item=>item.status!=="REVIEW_SUBMITTED");
     if(!items.length)return;
 
     for(const item of items){
       try{
+        if(item.status==="REJECTED"){
+          setSyncBadge("Submitting rejected punch to Admin Review...","pending");
+          const review=await api({action:"submitPunchReview",employeeId:item.employeeId||"",deviceId:item.deviceId,punchId:item.punchId,clientTime:item.createdAt,latitude:item.latitude,longitude:item.longitude,reason:item.error||"Previously rejected punch"});
+          if(review&&review.success){item.status="REVIEW_SUBMITTED";item.reviewMessage=review.message||"Submitted";await queuePunch(item);}
+          else {item.error=(review&&review.message)||"Admin Review submission failed";await queuePunch(item);}
+          continue;
+        }
         if(!Number.isFinite(item.latitude)||!Number.isFinite(item.longitude)){
           setSyncBadge("Getting GPS for pending punch...","pending");
           const gps=await getFreshGPS();
@@ -159,7 +178,9 @@ async function syncQueue(){
           item.status="REJECTED";
           item.error=(r&&r.message)||"Server rejected punch";
           await queuePunch(item);
-          msg("❌ Punch rejected: "+esc(item.error)+"<br><small>Admin review required. It will not be resent automatically.</small>");
+          const review=await api({action:"submitPunchReview",employeeId:item.employeeId||"",deviceId:item.deviceId,punchId:item.punchId,clientTime:item.createdAt,latitude:item.latitude,longitude:item.longitude,reason:item.error});
+          if(review&&review.success){item.status="REVIEW_SUBMITTED";item.reviewMessage=review.message;await queuePunch(item);}
+          msg("❌ Punch rejected: "+esc(item.error)+"<br><small>"+esc(review?.message||"Admin review submission failed; keep this phone data safe.")+"</small>");
         }
       }catch(e){
         item.status=(Number.isFinite(item.latitude)&&Number.isFinite(item.longitude))?"WAITING_FOR_SERVER":"WAITING_FOR_GPS";
@@ -289,8 +310,16 @@ async function punchWithGPS(){
 }
 function openAdminAuth(afterScan){pendingDeviceId=pendingDeviceId||deviceId();forceRegistration=!!afterScan;document.getElementById("adminPanel").style.display="block";document.getElementById("registerPanel").style.display="none";document.getElementById("adminPin").value="";msg("🔐 Registration ke liye Admin PIN verify karein.");document.getElementById("adminPin").focus();}
 function cancelAdminAuth(){document.getElementById("adminPanel").style.display="none";forceRegistration=false;pendingDeviceId="";busy=false;msg("Admin verification cancel hua.");restartLater();}
-async function submitAdminPin(){const pin=document.getElementById("adminPin").value.trim();if(!/^\d{4}$/.test(pin)){msg("❌ 4 digit PIN enter karein.");return;}const btns=document.querySelectorAll("#adminActions button");btns.forEach(b=>b.disabled=true);try{const ch=await api({action:"adminChallenge",deviceId:pendingDeviceId||deviceId()});if(!ch?.success)throw Error(ch?.message||"Challenge failed");const raw=pin+"|"+ch.nonce+"|"+(pendingDeviceId||deviceId());const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(raw));const proof=Array.from(new Uint8Array(digest)).map(b=>b.toString(16).padStart(2,"0")).join("");const r=await api({action:"adminAuthorize",deviceId:pendingDeviceId||deviceId(),proof:proof});if(!r?.success)throw Error(r?.message||"Admin verification failed");adminToken=r.adminToken;document.getElementById("adminPanel").style.display="none";document.getElementById("adminPin").value="";if(forceRegistration){busy=false;msg("✅ Admin verified. Ab Master QR scan karein.");await startCamera();}else{busy=false;showRegistration();}}catch(e){msg("❌ "+esc(e.message||e));}finally{btns.forEach(b=>b.disabled=false);}}
+async function submitAdminPin(){const pin=document.getElementById("adminPin").value.trim();if(!/^\d{6}$/.test(pin)){msg("❌ 6 digit PIN enter karein.");return;}const btns=document.querySelectorAll("#adminActions button");btns.forEach(b=>b.disabled=true);try{const ch=await api({action:"adminChallenge",deviceId:pendingDeviceId||deviceId()});if(!ch?.success)throw Error(ch?.message||"Challenge failed");const raw=pin+"|"+ch.nonce+"|"+(pendingDeviceId||deviceId());const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(raw));const proof=Array.from(new Uint8Array(digest)).map(b=>b.toString(16).padStart(2,"0")).join("");const r=await api({action:"adminAuthorize",deviceId:pendingDeviceId||deviceId(),proof:proof});if(!r?.success)throw Error(r?.message||"Admin verification failed");adminToken=r.adminToken;document.getElementById("adminPanel").style.display="none";document.getElementById("adminPin").value="";if(forceRegistration){busy=false;msg("✅ Admin verified. Ab Master QR scan karein.");await startCamera();}else{busy=false;document.getElementById("adminDashboard").style.display="block";await loadAdminReview();await loadAdminEmployees();}}catch(e){msg("❌ "+esc(e.message||e));}finally{btns.forEach(b=>b.disabled=false);}}
 async function armChangeRegistration(){forceRegistration=true;await stopCamera();openAdminAuth(true);msg("🔐 Admin PIN verify karein. Uske baad Master QR scan karein.");}
+
+async function openAdminDashboard(){await stopCamera();pendingDeviceId=deviceId();forceRegistration=false;openAdminAuth(false);msg("🔐 Admin Control ke liye 6-digit PIN verify karein.");}
+function closeAdminDashboard(){document.getElementById("adminDashboard").style.display="none";adminToken="";busy=false;msg("Admin Control closed.");restartLater();}
+async function loadAdminReview(){const box=document.getElementById("reviewList");box.textContent="Loading...";try{const r=await api({action:"adminListReview",deviceId:deviceId(),adminToken});if(!r.success)throw Error(r.message);if(!r.items.length){box.textContent="No pending review punches.";return;}box.innerHTML=r.items.map(x=>`<article style="border:1px solid #d8e2ec;border-radius:10px;padding:12px;margin:8px 0"><b>${esc(x.employeeName)} (${esc(x.employeeId)})</b><br>Time: ${esc(x.punchTime)} | Proposed: ${esc(x.proposedAction)}<br>Reason: ${esc(x.reason)}<br><input id="reason_${esc(x.reviewId)}" placeholder="Admin decision reason" style="width:100%;padding:9px;margin:8px 0"><button onclick="decideReview('${esc(x.reviewId)}','APPROVE')">Approve</button> <button class="secondary" onclick="decideReview('${esc(x.reviewId)}','REJECT')">Reject</button></article>`).join("");}catch(e){box.textContent="Error: "+e.message;}}
+async function decideReview(id,decision){const reason=document.getElementById("reason_"+id).value.trim();if(reason.length<4){alert("Admin reason minimum 4 characters likhein.");return;}const r=await api({action:"adminReviewDecision",deviceId:deviceId(),adminToken,reviewId:id,decision,reason});document.getElementById("adminMessage").textContent=r.message||"";if(r.success)await loadAdminReview();}
+async function loadAdminEmployees(){const r=await api({action:"adminEmployees",deviceId:deviceId(),adminToken});if(!r.success)throw Error(r.message);const s=document.getElementById("manualEmployee");s.innerHTML=r.items.map(x=>`<option value="${esc(x.id)}">${esc(x.id)} - ${esc(x.name)}</option>`).join("");}
+async function saveManualEntry(){const r=await api({action:"adminManualEntry",deviceId:deviceId(),adminToken,employeeId:document.getElementById("manualEmployee").value,actionType:document.getElementById("manualAction").value,dateTime:document.getElementById("manualDateTime").value,reason:document.getElementById("manualReason").value});document.getElementById("adminMessage").textContent=r.message||"";if(r.success)document.getElementById("manualReason").value="";}
+
 function restartLater(){setTimeout(()=>{if(!busy&&document.getElementById("registerPanel").style.display!=="block")startCamera();},3500);}
 window.addEventListener("load",()=>{syncQueue();startCamera();});
 </script></body></html>
