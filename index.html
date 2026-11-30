@@ -113,16 +113,27 @@ function getFreshGPS(){
 async function showQueueStatus(){
   try{
     const items=await getQueuedPunches();
+    // REVIEW_SUBMITTED records have reached the server's admin-review queue.
+    // Keep them locally, but do not count them as pending sync.
     const rejected=items.filter(x=>x.status==="REJECTED").length;
-    const pending=items.length-rejected;
+    const submitted=items.filter(x=>x.status==="REVIEW_SUBMITTED").length;
+    const pending=items.filter(x=>
+      x.status!=="REJECTED" && x.status!=="REVIEW_SUBMITTED"
+    ).length;
+
     if(pending>0){
-      setSyncBadge("Pending: "+pending+(rejected?" | Rejected: "+rejected:""),"pending");
+      setSyncBadge("Pending: "+pending+
+        (rejected?" | Rejected: "+rejected:"")+
+        (submitted?" | Review submitted: "+submitted:""),"pending");
     }else if(rejected>0){
-      setSyncBadge("Rejected: "+rejected+" – Admin check required","failed");
+      setSyncBadge("Rejected: "+rejected+" – Admin check required"+
+        (submitted?" | Review submitted: "+submitted:""),"failed");
+    }else if(submitted>0){
+      setSyncBadge("Sync complete | Review submitted: "+submitted,"synced");
     }else{
       setSyncBadge("Sync status: All caught up","synced");
     }
-    return {items,pending,rejected};
+    return {items,pending,rejected,submitted};
   }catch(e){
     setSyncBadge("Local queue unavailable – do not punch again","failed");
     throw e;
