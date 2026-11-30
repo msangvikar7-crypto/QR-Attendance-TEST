@@ -70,7 +70,7 @@ button:active{transform:translateY(1px);filter:brightness(.96)}.secondary{backgr
 <div id="adminPanel"><label for="adminPin">Admin PIN (6 digits)</label><input id="adminPin" type="password" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="••••••"><div class="small">Sirf authorized Admin ka PIN. PIN screen par hidden rahega.</div><div id="adminActions"><button class="secondary" type="button" onclick="cancelAdminAuth()">Cancel</button><button type="button" onclick="submitAdminPin()">Verify Admin</button></div></div>
 <div id="registerPanel"><label for="employeeId">Admin: Employee ID / Employee Number</label>
 <input id="employeeId" type="text" autocomplete="off" placeholder="Example: EMP001">
-<div class="small">OK karne par is mobile ki Device ID is Employee ke saath register / reassign hogi.</div>
+<div class="small">Agar Employee ya mobile pehle se registered hai, to purani registration badalne se pehle Admin confirmation li jayegi.</div>
 <div id="registerActions"><button class="secondary" type="button" onclick="cancelRegistration()">Cancel</button><button type="button" onclick="submitRegistration()">OK – Register Mobile</button></div></div>
 <div><button id="restartButton" type="button" onclick="restartCamera()">Restart Camera</button>
 <button class="secondary" type="button" onclick="armChangeRegistration()">Register / Change Mobile</button>
@@ -113,27 +113,16 @@ function getFreshGPS(){
 async function showQueueStatus(){
   try{
     const items=await getQueuedPunches();
-    // REVIEW_SUBMITTED records have reached the server's admin-review queue.
-    // Keep them locally, but do not count them as pending sync.
     const rejected=items.filter(x=>x.status==="REJECTED").length;
-    const submitted=items.filter(x=>x.status==="REVIEW_SUBMITTED").length;
-    const pending=items.filter(x=>
-      x.status!=="REJECTED" && x.status!=="REVIEW_SUBMITTED"
-    ).length;
-
+    const pending=items.length-rejected;
     if(pending>0){
-      setSyncBadge("Pending: "+pending+
-        (rejected?" | Rejected: "+rejected:"")+
-        (submitted?" | Review submitted: "+submitted:""),"pending");
+      setSyncBadge("Pending: "+pending+(rejected?" | Rejected: "+rejected:""),"pending");
     }else if(rejected>0){
-      setSyncBadge("Rejected: "+rejected+" – Admin check required"+
-        (submitted?" | Review submitted: "+submitted:""),"failed");
-    }else if(submitted>0){
-      setSyncBadge("Sync complete | Review submitted: "+submitted,"synced");
+      setSyncBadge("Rejected: "+rejected+" – Admin check required","failed");
     }else{
       setSyncBadge("Sync status: All caught up","synced");
     }
-    return {items,pending,rejected,submitted};
+    return {items,pending,rejected};
   }catch(e){
     setSyncBadge("Local queue unavailable – do not punch again","failed");
     throw e;
@@ -286,9 +275,30 @@ busy=true;await stopCamera();pendingDeviceId=deviceId();if(forceRegistration){fo
   }}
 function showRegistration(){document.getElementById("adminPanel").style.display="none";document.getElementById("registerPanel").style.display="block";document.getElementById("employeeId").value="";msg("📋 Master QR scan ho gaya.<br>Admin Employee ID / Number enter karke OK karein.");document.getElementById("employeeId").focus();}
 function cancelRegistration(){document.getElementById("registerPanel").style.display="none";pendingDeviceId="";busy=false;msg("Registration cancel hua. Dobara Master QR scan karein.");restartLater();}
-async function submitRegistration(){const emp=document.getElementById("employeeId").value.trim().toUpperCase();if(!emp){msg("❌ Employee ID enter karein.");return;}const buttons=document.querySelectorAll("#registerActions button");buttons.forEach(b=>b.disabled=true);msg("⏳ "+esc(emp)+" ka mobile register ho raha hai...");
-try{const r=await api({action:"register",employeeId:emp,deviceId:pendingDeviceId||deviceId(),adminToken:adminToken});if(r?.success){document.getElementById("registerPanel").style.display="none";msg("✅ "+esc(r.message||"Mobile registered.")+"<br><br>Ab isi mobile se Master QR scan karke daily attendance hogi.");pendingDeviceId="";adminToken="";busy=false;restartLater();}else{msg("❌ "+esc(r?.message||"Registration failed."));}}
-catch(e){msg("❌ Registration connection error<br>"+esc(e.message||e));}finally{buttons.forEach(b=>b.disabled=false);}}
+async function submitRegistration(){
+  const emp=document.getElementById("employeeId").value.trim().toUpperCase();
+  if(!emp){msg("❌ Employee ID enter karein.");return;}
+  const buttons=document.querySelectorAll("#registerActions button");
+  buttons.forEach(b=>b.disabled=true);
+  const id=pendingDeviceId||deviceId();
+  msg("⏳ "+esc(emp)+" ki existing device registration check ho rahi hai...");
+  try{
+    let r=await api({action:"register",employeeId:emp,deviceId:id,adminToken:adminToken});
+    if(r?.confirmationRequired){
+      const yes=window.confirm((r.message||"Existing device registration mili hai.")+"\n\nConfirm karne par purana device inactive hoga. Kya replace karein?");
+      if(!yes){msg("ℹ️ Registration cancel kar di. Purani device registration bilkul nahi badli.");return;}
+      msg("⏳ Admin confirmation ke baad device replace ho raha hai...");
+      r=await api({action:"register",employeeId:emp,deviceId:id,adminToken:adminToken,confirmReplace:"true"});
+    }
+    if(r?.success){
+      localStorage.setItem(DEVICE_VERIFIED_KEY,id);
+      document.getElementById("registerPanel").style.display="none";
+      msg("✅ "+esc(r.message||"Mobile registered.")+"<br><br>Ab isi mobile se Master QR scan karke daily attendance hogi.");
+      pendingDeviceId="";adminToken="";busy=false;restartLater();
+    }else{msg("❌ "+esc(r?.message||"Registration failed."));}
+  }catch(e){msg("❌ Registration connection error<br>"+esc(e.message||e));}
+  finally{buttons.forEach(b=>b.disabled=false);}
+}
 async function punchWithGPS(){
   const id=pendingDeviceId||deviceId();
   const item={punchId:newPunchId(),deviceId:id,createdAt:new Date().toISOString(),latitude:null,longitude:null,status:"WAITING_FOR_GPS"};
