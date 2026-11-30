@@ -286,7 +286,17 @@ async function submitRegistration(){
     let r=await api({action:"register",employeeId:emp,deviceId:id,adminToken:adminToken});
     if(r?.confirmationRequired){
       const yes=window.confirm((r.message||"Existing device registration mili hai.")+"\n\nConfirm karne par purana device inactive hoga. Kya replace karein?");
-      if(!yes){msg("ℹ️ Registration cancel kar di. Purani device registration bilkul nahi badli.");return;}
+      if(!yes){
+        // User cancelled the replacement confirmation: close the registration panel
+        // and release the scanner state so restartLater() can restart the camera.
+        document.getElementById("registerPanel").style.display="none";
+        pendingDeviceId="";
+        adminToken="";
+        busy=false;
+        msg("ℹ️ Registration cancel kar di. Purani device registration bilkul nahi badli. Camera dobara start ho raha hai...");
+        restartLater();
+        return;
+      }
       msg("⏳ Admin confirmation ke baad device replace ho raha hai...");
       r=await api({action:"register",employeeId:emp,deviceId:id,adminToken:adminToken,confirmReplace:"true"});
     }
